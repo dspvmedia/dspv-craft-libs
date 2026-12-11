@@ -190,6 +190,7 @@ mod tests {
         assert!(!local("https://localhost.example.com/v1"));
         assert!(!local("https://127.0.0.1.example.com/v1"));
         assert!(!local("https://localhost.evil.io/v1"));
+        // cost-meter:ignore: a test of the "is this address on this computer" check; the address is only text here and nothing is sent (DSPV patch)
         assert!(!local("https://api.openai.com/v1"));
         assert!(!local("https://example.com/localhost/v1"));
     }
