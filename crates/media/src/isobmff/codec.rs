@@ -514,4 +514,84 @@ mod tests {
         assert_eq!(read(&[b"vendor.curve", b"vendor.curve"]), None);
         assert_eq!(read(&[b"vendor.curve", b""]), None);
     }
+
+    // DSPV: QuickTime sound description version 2 outside a `qt  `-branded file (Nikon N-RAW).
+
+    /// The 64-byte `lpcm` sample entry body from a Nikon N-RAW (.NEV) file. The file's major brand is `niko`, not `qt  `, so
+    /// `is_qt` is false: the version 2 fields must still be read (48 kHz, 2 channels, 24-bit little-endian, packed).
+    const NIKON_LPCM_V2: [u8; 64] = [
+        0, 0, 0, 0, 0, 0, 0, 1, // reserved, data reference index
+        0, 2, 0, 0, 0, 0, 0, 0, // version 2, revision, vendor
+        0, 3, 0, 16, 0xff, 0xfe, 0, 0, // always3, always16, alwaysMinus2, always0
+        0, 1, 0, 0, 0, 0, 0, 0x48, // always65536, size of struct
+        0x40, 0xe7, 0x70, 0, 0, 0, 0, 0, // sample rate: 48000.0 as a big-endian f64
+        0, 0, 0, 2, 0x7f, 0, 0, 0, // channels, always7F000000
+        0, 0, 0, 24, 0, 0, 0, 0x0c, // bits per channel, flags (signed integer | packed; little-endian)
+        0, 0, 0, 6, 0, 0, 0, 1, // bytes per packet, frames per packet
+    ];
+
+    #[test]
+    fn quicktime_sound_description_v2_is_read_in_a_non_quicktime_brand() {
+        let e = parse_sample_entry(FourCc(*b"lpcm"), &NIKON_LPCM_V2, FourCc(*b"soun"), false).expect("parses");
+        let a = e.audio.expect("an audio entry");
+        assert_eq!((a.qt_version, a.channels, a.sample_rate as u32, a.const_bits_per_channel, a.lpcm_flags), (2, 2, 48000, 24, 0x0c));
+        let CodecConfig::Pcm(p) = e.codec else { panic!("expected PCM, got {:?}", e.codec) };
+        assert_eq!((p.channels, p.sample_rate as u32, p.bits, p.big_endian, p.signed, p.float), (2, 48000, 24, false, true, false));
+        // a QuickTime-branded file reads it the same way
+        let q = parse_sample_entry(FourCc(*b"lpcm"), &NIKON_LPCM_V2, FourCc(*b"soun"), true).expect("parses");
+        assert_eq!(q.codec, CodecConfig::Pcm(p));
+    }
+
+    #[test]
+    fn version_zero_entries_in_non_quicktime_files_are_unaffected() {
+        // the same bytes but version 0: the plain 16-bit layout, never the v2 fields
+        let mut v0 = NIKON_LPCM_V2;
+        v0[9] = 0;
+        let e = parse_sample_entry(FourCc(*b"lpcm"), &v0, FourCc(*b"soun"), false).expect("parses");
+        assert_eq!(e.audio.expect("audio").qt_version, 0);
+    }
+
+    #[test]
+    fn sound_description_v2_with_absurd_channel_or_bit_counts_is_rejected() {
+        // channels is the u32 at offset 40, bits per channel the u32 at offset 48
+        for (off, v) in [(40usize, u32::MAX), (40, 65_536), (48, u32::MAX), (48, 65_536)] {
+            let mut b = NIKON_LPCM_V2;
+            b[off..off + 4].copy_from_slice(&v.to_be_bytes());
+            assert!(parse_sample_entry(FourCc(*b"lpcm"), &b, FourCc(*b"soun"), false).is_err(), "offset {off} value {v}");
+        }
+        // the ceiling itself is still accepted, and its frame size cannot overflow
+        let mut b = NIKON_LPCM_V2;
+        b[40..44].copy_from_slice(&65_535u32.to_be_bytes());
+        b[48..52].copy_from_slice(&65_535u32.to_be_bytes());
+        let e = parse_sample_entry(FourCc(*b"lpcm"), &b, FourCc(*b"soun"), false).expect("parses");
+        let CodecConfig::Pcm(p) = e.codec else { panic!("expected PCM") };
+        assert_eq!(p.bytes_per_frame(), 8192 * 65_535);
+    }
+
+    #[test]
+    fn sound_description_v2_with_an_unusable_sample_rate_is_rejected() {
+        // the sample rate is the big-endian f64 at offset 32
+        for rate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -48000.0, 1e12] {
+            let mut b = NIKON_LPCM_V2;
+            b[32..40].copy_from_slice(&rate.to_be_bytes());
+            assert!(parse_sample_entry(FourCc(*b"lpcm"), &b, FourCc(*b"soun"), false).is_err(), "rate {rate}");
+        }
+        let mut b = NIKON_LPCM_V2;
+        b[32..40].copy_from_slice(&192000f64.to_be_bytes());
+        assert!(parse_sample_entry(FourCc(*b"lpcm"), &b, FourCc(*b"soun"), false).is_ok());
+    }
+
+    #[test]
+    fn truncated_and_corrupt_sound_descriptions_never_panic() {
+        for n in 0..=NIKON_LPCM_V2.len() {
+            let _ = parse_sample_entry(FourCc(*b"lpcm"), &NIKON_LPCM_V2[..n], FourCc(*b"soun"), false);
+        }
+        for i in 0..NIKON_LPCM_V2.len() {
+            for v in [0u8, 0x7f, 0xff] {
+                let mut b = NIKON_LPCM_V2;
+                b[i] = v;
+                let _ = parse_sample_entry(FourCc(*b"lpcm"), &b, FourCc(*b"soun"), false);
+            }
+        }
+    }
 }

@@ -200,15 +200,27 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
             a.bytes_per_packet = c.u32()?;
             a.bytes_per_frame = c.u32()?;
             a.bytes_per_sample = c.u32()?;
-        } else if is_qt && a.qt_version == 2 {
+        } else if a.qt_version == 2 {
+            // QuickTime sound description version 2. ISO base media defines no version 2, so the version number alone
+            // identifies this layout, even in a file that is not branded `qt  ` (Nikon N-RAW files are branded `niko`;
+            // without this their 48 kHz stereo 24-bit audio reads as 1 Hz, 3 channels).
             let _size_of_struct = c.u32()?;
             a.sample_rate = c.f64()?;
+            // A raw f64 from the file: NaN, infinite, zero, negative or beyond u32 would reach `as u32` casts and
+            // rate-ratio divisions in the audio path, so only a positive rate that a u32 holds is a valid entry.
+            if !(a.sample_rate > 0.0 && a.sample_rate <= f64::from(u32::MAX)) {
+                return Err(Error::Invalid("sound description version 2 sample rate".into()));
+            }
             a.channels = c.u32()?;
             if a.channels > u32::from(u16::MAX) {
                 return Err(Error::Invalid(format!("QuickTime v2 sound entry with {} channels", a.channels)));
             }
             let _always = c.u32()?;
             a.const_bits_per_channel = c.u32()?;
+            // Held to the version 0 layout's 16-bit ceiling, like the channel count above.
+            if a.const_bits_per_channel > u32::from(u16::MAX) {
+                return Err(Error::TooLarge("sound description bits per channel"));
+            }
             a.lpcm_flags = c.u32()?;
             a.const_bytes_per_packet = c.u32()?;
             a.const_frames_per_packet = c.u32()?;
